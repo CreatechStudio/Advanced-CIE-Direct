@@ -4,6 +4,11 @@
 
 程序直接用 HTTP 访问 CIE Direct，不需要浏览器。这不是 Cambridge 的官方工具，使用时需要你自己的 CIE Direct 账号。
 
+> [!IMPORTANT]
+> **免责声明**：本程序只是一个兴趣项目，不保证稳定性与可用性，使用后果自负。最终报考结果与考试相关信息以 CIE Direct 或其他官方渠道为准。
+>
+> **Disclaimer**: This is a hobby project with no guarantee of stability or availability. Use it at your own risk. For final entry results and exam information, always refer to CIE Direct or other official sources.
+
 ![给考生添加一门报考](docs/images/entry.gif)
 
 > 本页截图和动图里的考生、考季编号和 option 都是虚构的。

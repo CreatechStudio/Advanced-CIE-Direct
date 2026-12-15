@@ -20,6 +20,12 @@ from .tui import (
     render_candidate,
 )
 
+DISCLAIMER = (
+    "免责声明：本程序只是一个兴趣项目，不保证稳定性与可用性，使用后果自负。最终报考结果与考试相关信息以 CIE Direct 或其他官方渠道为准。\n"
+    "Disclaimer: This is a hobby project with no guarantee of stability or availability. Use it at your own risk. "
+    "For final entry results and exam information, always refer to CIE Direct or other official sources."
+)
+
 
 def series_id_or_pick(cie, series_id: int | None) -> int:
     if series_id:
@@ -138,6 +144,7 @@ def main() -> None:
         "soe": cmd_statement,
         "update": cmd_update,
     }
+    console.print(DISCLAIMER, style="yellow")
     try:
         if args.cmd != "update":
             tui.offer_update()
