@@ -21,7 +21,8 @@ import functools
 import json
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -38,6 +39,9 @@ USER_AGENT = (
 )
 LOGIN_FAILED_MARKER = "was not recognised"
 PAGE_SIZE = 500  # 列表页 itemsPerPage 的最大值
+REQUEST_INTERVAL = 0.3  # 上一个响应到下一个请求至少隔这么多秒
+RETRY_WAITS = (5, 10, 20, 40)  # 429 且没有 Retry-After 时，每次重试前等待的秒数
+MAX_RETRY_AFTER = 120  # Retry-After 比这还长就不等了，直接报错
 
 
 class LoginError(Exception):
@@ -46,6 +50,25 @@ class LoginError(Exception):
 
 class SessionExpired(Exception):
     pass
+
+
+class RateLimited(Exception):
+    """一直收到 429。不继承 RuntimeError：批量操作逐条捕获 RuntimeError 后会继续下一条，限流时应整个停下。"""
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Retry-After 是秒数或 HTTP 日期；没有或看不懂返回 None。"""
+    if not value:
+        return None
+    if value.strip().isdigit():
+        return int(value)
+    try:
+        at = parsedate_to_datetime(value)
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return max(0.0, (at - datetime.now(timezone.utc)).total_seconds())
 
 
 def relogin_on_expiry(fn):
@@ -203,16 +226,36 @@ class CIEDirect:
             follow_redirects=False,
             timeout=30,
         )
+        self._last_response = float("-inf")  # 上一个响应的 time.monotonic()
         self._creds: tuple[str, str] | None = None  # 登录成功后留在内存里，供重新登录使用
         if session_file and session_file.exists():
             for c in json.loads(session_file.read_text()):
                 self.http.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
 
+    # ---- 底层：请求间隔和 429 重试 ----
+    # 429 表示服务器没有处理这个请求，所以 POST 也可以原样重发。
+    def _send(self, method: str, url: str, **kw) -> httpx.Response:
+        for backoff in (*RETRY_WAITS, None):
+            time.sleep(max(0.0, self._last_response + REQUEST_INTERVAL - time.monotonic()))
+            resp = self.http.request(method, url, **kw)
+            self._last_response = time.monotonic()
+            if resp.status_code != 429:
+                return resp
+            wait = parse_retry_after(resp.headers.get("retry-after"))
+            if wait is None:
+                wait = backoff
+            if backoff is None or wait > MAX_RETRY_AFTER:
+                break
+            print(f"请求过于频繁（429），等 {wait:.0f} 秒后重试...")
+            time.sleep(wait)
+        hint = f"，服务器要求等 {wait:.0f} 秒" if wait else ""
+        raise RateLimited(f"CIE Direct 限制了请求频率（429）{hint}")
+
     # ---- 底层：手动跟跳转，把 http:// 改成 https:// ----
     # 每次请求后都保存 cookie：AWSALBAPP-0（负载均衡粘性）每个响应都会变，
     # 跨进程用旧值会被分到别的后端，多步流程（如 Statement of Entry）会报 techerror。
     def request(self, method: str, url: str, **kw) -> httpx.Response:
-        resp = self.http.request(method, url, **kw)
+        resp = self._send(method, url, **kw)
         for _ in range(10):
             if not resp.is_redirect:
                 self.save_session()
@@ -222,7 +265,7 @@ class CIEDirect:
             loc = urljoin(str(resp.url), resp.headers["location"])
             if loc.startswith("http://direct.cie.org.uk"):
                 loc = "https://" + loc[len("http://") :]
-            resp = self.http.get(loc)
+            resp = self._send("GET", loc)
         raise RuntimeError("too many redirects")
 
     # ---- 登录 / 会话 ----
@@ -246,7 +289,7 @@ class CIEDirect:
         self.login(*(self._creds or get_credentials()))
 
     def is_logged_in(self) -> bool:
-        resp = self.http.get("/")
+        resp = self._send("GET", "/")
         return not (resp.is_redirect and "/login" in resp.headers.get("location", ""))
 
     def logout(self) -> None:

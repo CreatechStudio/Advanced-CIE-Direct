@@ -7,6 +7,7 @@ import httpx
 from rich.markup import escape
 
 from . import tui, updater
+from .client import RateLimited
 from .entries import parse_candidate_entries
 from .paths import DEBUG_DIR, SESSION_FILE
 from .tui import (
@@ -144,5 +145,9 @@ def main() -> None:
             tui.run()
         else:
             commands[args.cmd](args)
+    except RateLimited as e:
+        console.print(f"[red]{escape(str(e))}[/]")
+        console.print("操作已中断，请过一会儿再试。批量上传到一半的，重新上传同一个 Excel 会接着处理剩下的差异。")
+        raise SystemExit(1) from e
     except KeyboardInterrupt:
         console.print("\n已退出")
