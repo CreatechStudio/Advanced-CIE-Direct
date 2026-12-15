@@ -138,6 +138,8 @@ def main() -> None:
         "update": cmd_update,
     }
     try:
+        if args.cmd != "update":
+            tui.offer_update()
         if args.cmd is None:
             tui.run()
         else:

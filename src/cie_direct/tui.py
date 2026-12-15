@@ -262,14 +262,23 @@ def install_update(rel: updater.Release) -> bool:
 
 
 def offer_update() -> None:
-    """启动时检查新版本（仅打包后的程序），有则询问是否立即更新；检查失败不影响使用。"""
+    """每次运行时检查新版本（仅打包后的程序），有则询问是否立即更新；检查失败不影响使用。
+
+    非交互运行（输入不是终端，如脚本调用）只提示，不询问。
+    """
     if not updater.is_frozen():
         return
     try:
         rel = updater.check(timeout=3)
     except (httpx.HTTPError, updater.UpdateError, ValueError, KeyError):
         return
-    if rel and questionary.confirm(f"发现新版本 v{rel.version}（当前 v{updater.current_version()}），现在更新？").ask():
+    if rel is None:
+        return
+    msg = f"发现新版本 v{rel.version}（当前 v{updater.current_version()}）"
+    if not sys.stdin.isatty():
+        console.print(f"[yellow]{msg}，运行 cie-direct update 更新[/]")
+        return
+    if questionary.confirm(f"{msg}，现在更新？").ask():
         if install_update(rel):
             raise SystemExit(0)
 
@@ -903,7 +912,6 @@ def parse_dob(v: str) -> date | None:
 
 def run() -> None:
     console.print(Panel.fit("[bold]CIE Direct[/]  ·  https://direct.cie.org.uk", border_style="cyan"))
-    offer_update()
     cie, reused = get_client()
     console.print("[green]已复用保存的会话[/]" if reused else "[green]登录成功[/]")
     series = pick_series(cie)

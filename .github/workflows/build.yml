@@ -15,8 +15,6 @@ jobs:
         include:
           - os: macos-latest       # Apple Silicon
             asset: cie-direct-macos-arm64
-          - os: macos-15-intel
-            asset: cie-direct-macos-x86_64
           - os: windows-latest
             asset: cie-direct-windows-x86_64.exe
           - os: ubuntu-22.04       # 较老的 glibc，兼容更多发行版
@@ -38,10 +36,17 @@ jobs:
           --distpath dist --workpath build --specpath build --clean -y
           packaging/entry.py
       - run: mv dist/cie-direct* "dist/${{ matrix.asset }}" && "./dist/${{ matrix.asset }}" --version
+      # 直接下载的二进制没有可执行权限（HTTP 不带文件权限），另附 tar.gz 保留 +x 供手动下载；
+      # 裸二进制留给程序内 update 使用（它会沿用旧文件的权限）
+      - name: 打包 tar.gz（macOS / Linux）
+        if: runner.os != 'Windows'
+        run: |
+          mkdir pkg && cp "dist/${{ matrix.asset }}" pkg/cie-direct && chmod 755 pkg/cie-direct
+          tar -czf "dist/${{ matrix.asset }}.tar.gz" -C pkg cie-direct
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}*
 
   release:
     needs: build
