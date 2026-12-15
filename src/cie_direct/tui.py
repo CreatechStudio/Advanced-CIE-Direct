@@ -16,6 +16,7 @@ from zipfile import BadZipFile
 import httpx
 import questionary
 from openpyxl.utils.exceptions import InvalidFileException
+from prompt_toolkit.layout import ScrollOffsets
 from questionary import Choice
 from questionary.prompts.common import InquirerControl
 from rich.console import Console
@@ -140,11 +141,15 @@ def ask_candidate(cands: dict[str, Candidate], message: str) -> Candidate | None
 
 
 # ---------------------------------------------------------------- 考纲 / option 选择
-def ask_syllabus(catalog: Catalog, message: str = "考纲号") -> Syllabus | None:
-    """带补全的考纲输入（考纲号或名称关键字）；空输入或 Ctrl-C 返回 None。"""
+def ensure_catalog(catalog: Catalog) -> None:
     if not catalog.syllabuses:
         with console.status("第一次使用，获取考纲目录（之后缓存在本地）..."):
             catalog.ensure()
+
+
+def ask_syllabus(catalog: Catalog, message: str = "考纲号") -> Syllabus | None:
+    """带补全的考纲输入（考纲号或名称关键字）；空输入或 Ctrl-C 返回 None。"""
+    ensure_catalog(catalog)
     choices = [f"{s.code}  {s.name}  ({s.qualification})" for s in catalog.syllabuses.values()]
     while True:
         q = questionary.autocomplete(f"{message}（留空回车返回）", choices=choices).ask()
@@ -158,8 +163,17 @@ def ask_syllabus(catalog: Catalog, message: str = "考纲号") -> Syllabus | Non
         console.print("[red]目录里没有这个考纲[/]（考纲有变化时可在报考菜单里刷新考纲目录）")
 
 
-def option_line(o) -> str:
-    return f"{o.code:4} " + ", ".join(t for _, t in o.components)
+def option_text(o) -> str:
+    """option 代码一行，下面每个 component 缩进一行（菜单里 option 前有 3 格指针，所以缩进 3 + 4）。"""
+    return "\n".join([o.code, *(" " * 7 + t for _, t in o.components)])
+
+
+def option_select(message: str, options: list, extra: tuple[Choice, ...] = ()) -> questionary.Question:
+    q = questionary.select(message, choices=[*(Choice(option_text(o), o.code) for o in options), *extra])
+    # 光标只在 option 的第一行；列表超出屏幕时多滚几行，让选中的 option 的 component 都看得到
+    w = next(w for w in q.application.layout.find_all_windows() if isinstance(w.content, InquirerControl))
+    w.scroll_offsets = ScrollOffsets(bottom=max(len(o.components) for o in options))
+    return q
 
 
 def ask_option(catalog: Catalog, syl: Syllabus, current: str | None = None) -> str | None:
@@ -175,9 +189,8 @@ def ask_option(catalog: Catalog, syl: Syllabus, current: str | None = None) -> s
         return None
     by_component = "__components__"
     while True:
-        ans = questionary.select(
-            f"{syl.code} {syl.name} 的 option",
-            choices=[Choice(option_line(o), o.code) for o in options] + [Choice("按 component 选...", by_component)],
+        ans = option_select(
+            f"{syl.code} {syl.name} 的 option", options, (Choice("按 component 选...", by_component),),
         ).ask()
         if ans != by_component:
             return ans
@@ -193,11 +206,9 @@ def ask_option(catalog: Catalog, syl: Syllabus, current: str | None = None) -> s
             console.print("[red]没有同时包含这些 component 的 option[/]")
             continue
         if len(hits) == 1:
-            console.print(f"匹配到 option [bold]{escape(option_line(hits[0]))}[/]")
+            console.print(f"匹配到 option [bold]{escape(option_text(hits[0]))}[/]")
             return hits[0].code
-        return questionary.select(
-            f"{len(hits)} 个 option 包含这些 component", choices=[Choice(option_line(o), o.code) for o in hits],
-        ).ask()
+        return option_select(f"{len(hits)} 个 option 包含这些 component", hits).ask()
 
 
 def render_entry_refs(title: str, refs: list[EntryRef], catalog: Catalog) -> None:
@@ -381,6 +392,7 @@ class App:
 
     def edit_candidate_entries(self, c: Candidate, cid: str, catalog: Catalog) -> None:
         who = f"{c.candidate_no} {c.name}"
+        ensure_catalog(catalog)  # 下面的报考表要显示考纲名称
         while True:
             with console.status(f"读取 {c.candidate_no} 的报考..."):
                 refs = self.cie.candidate_entry_refs(self.series.id, cid, c.candidate_no)
