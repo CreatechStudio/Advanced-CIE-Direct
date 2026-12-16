@@ -609,11 +609,14 @@ class CIEDirect:
     # ---- 报考：读取 ----
     @relogin_on_expiry
     def candidate_entry_refs(self, series_id: int, candidate_id: str, candidate_no: str = "") -> list[EntryRef]:
-        """考生详情页 Entries 表（实时，不经 CSV）。"""
+        """考生详情页 Entries 表（实时，不经 CSV）。
+
+        按 Remove 链接找报考：只有一个 option 的考纲没有 Amend 链接（2026-12 实测）。
+        """
         resp = self.request("GET", f"/finalentries/s/{series_id}/candidates/{candidate_id}/")
         soup = BeautifulSoup(resp.text, "html.parser")
         refs = []
-        for a in soup.select('a[href*="candidateEntryAmend.htm"]'):
+        for a in soup.select('a[href*="candidateEntryDelete.htm"]'):
             tds = a.find_parent("tr").find_all("td")
             q = parse_qs(urlsplit(a["href"]).query)
             refs.append(EntryRef(candidate_no, candidate_id, tds[1].get_text(strip=True),
@@ -622,7 +625,10 @@ class CIEDirect:
 
     @relogin_on_expiry
     def syllabus_entry_refs(self, series_id: int, code: str) -> list[EntryRef]:
-        """考纲页（Syllabuses > 9709）上的全部报考，逐页（每页 500）取。"""
+        """考纲页（Syllabuses > 9709）上的全部报考，逐页（每页 500）取。
+
+        按 Remove 链接找报考：只有一个 option 的考纲没有 Transfer 链接（2026-12 实测）。
+        """
         refs: dict[str, EntryRef] = {}
         for page in range(100):
             resp = self.request(
@@ -631,7 +637,7 @@ class CIEDirect:
             )
             soup = BeautifulSoup(resp.text, "html.parser")
             new = 0
-            for a in soup.select('a[href*="syllabusOptionCandidatesTransfer.htm"]'):
+            for a in soup.select('a[href*="candidatesRemoveFromSyllabusConfirm.htm"]'):
                 q = {k: v[0] for k, v in parse_qs(urlsplit(a["href"]).query).items()}
                 if q["candidateEntryId"] in refs:
                     continue
