@@ -112,6 +112,7 @@ class Plan:
     adds: dict[tuple[str, str], list[str]] = field(default_factory=dict)  # (考纲, option) -> [考号]
     amends: list[tuple[EntryRef, str]] = field(default_factory=list)  # (现有报考, 新 option)
     removes: list[EntryRef] = field(default_factory=list)
+    blocked: list[tuple[EntryRef, str]] = field(default_factory=list)  # (已删除等待提交的报考, 想要的 option)，处理不了
 
     def counts(self) -> dict[str, tuple[int, int, int]]:
         """{考纲: (add, amend, remove)}"""
@@ -132,7 +133,7 @@ def make_plan(desired: dict[str, dict[str, str]], existing: list[EntryRef], scop
     """desired: {考号: {考纲: option}}，只含要处理的考生；existing: Direct 上 scope 内考纲的现有报考。
 
     在 scope 内的考纲上，让这些考生的报考和 desired 一致：没有的 add，option 不同的 amend，多出来的 remove。
-    不在 desired 里的考生不动。
+    不在 desired 里的考生不动。已删除、等待提交的报考：不想要的算已删除；想要的加不回来，记入 blocked。
     """
     have = {(r.candidate_no, r.syllabus): r for r in existing if r.syllabus in scope}
     plan = Plan()
@@ -140,7 +141,10 @@ def make_plan(desired: dict[str, dict[str, str]], existing: list[EntryRef], scop
     for no, entries in desired.items():
         for syl in scope:
             want, ref = entries.get(syl), have.get((no, syl))
-            if want and ref is None:
+            if ref and ref.withdrawn:
+                if want:
+                    plan.blocked.append((ref, want))
+            elif want and ref is None:
                 adds[(syl, want)].append(no)
             elif want and ref.option != want:
                 plan.amends.append((ref, want))

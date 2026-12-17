@@ -213,14 +213,24 @@ def ask_option(catalog: Catalog, syl: Syllabus, current: str | None = None) -> s
 
 def render_entry_refs(title: str, refs: list[EntryRef], catalog: Catalog) -> None:
     t = Table(title=escape(title), title_justify="left")
-    for col in ("Syllabus", "名称", "Option"):
+    for col in ("Syllabus", "名称", "Option", "Status"):
         t.add_column(col)
     for r in sorted(refs, key=lambda r: r.syllabus):
         s = catalog.syllabuses.get(r.syllabus)
-        t.add_row(r.syllabus, escape(s.name if s else ""), r.option)
+        status = r.status + (" [red](Withdrawn)[/]" if r.withdrawn else "")
+        t.add_row(r.syllabus, escape(s.name if s else ""), r.option, status)
     if not refs:
-        t.add_row("-", "（还没有报考）", "-")
+        t.add_row("-", "（还没有报考）", "-", "-")
     console.print(t)
+
+
+def render_blocked(blocked: list[tuple[EntryRef, str]]) -> None:
+    if not blocked:
+        return
+    console.print(f"[bold yellow]{len(blocked)} 条报考已删除、等待提交，程序无法恢复；"
+                  "请在 Direct 网页上点 Undo Remove，再重新上传：[/]")
+    for ref, want in blocked:
+        console.print(f"  {ref.candidate_no} {ref.syllabus} {ref.option}（Excel 里是 {want}）")
 
 
 # ---------------------------------------------------------------- Statement of Entry
@@ -403,6 +413,10 @@ class App:
             if syl is None:
                 return
             ref = next((r for r in refs if r.syllabus == syl.code), None)
+            if ref and ref.withdrawn:
+                console.print(f"[yellow]{syl.code} {ref.option} 已删除、等待提交，不能再添加或修改；"
+                              "要恢复请在 Direct 网页上点 Undo Remove[/]")
+                continue
             try:
                 if ref is None:
                     opt = ask_option(catalog, syl)
@@ -452,9 +466,14 @@ class App:
         cands = self.candidates()
         with console.status("读取考生和已有报考..."):
             ids = self.cie.candidate_ids(self.series.id)
-            entered = {r.candidate_no: r.option for r in self.cie.syllabus_entry_refs(self.series.id, syl.code)}
-        if entered:
-            console.print(f"{len(entered)} 人已报 {syl.code}，不在下面的列表里（改 option 或删除请用「按考生报考」）")
+            refs = self.cie.syllabus_entry_refs(self.series.id, syl.code)
+        entered = {r.candidate_no for r in refs}
+        withdrawn = sorted(r.candidate_no for r in refs if r.withdrawn)
+        if n := len(entered) - len(withdrawn):
+            console.print(f"{n} 人已报 {syl.code}，不在下面的列表里（改 option 或删除请用「按考生报考」）")
+        if withdrawn:
+            console.print(f"[yellow]{len(withdrawn)} 人的 {syl.code} 已删除、等待提交，也不在列表里"
+                          f"（要恢复请在 Direct 网页上点 Undo Remove）: {', '.join(withdrawn)}[/]")
         avail = [no for no in sorted(ids) if no not in entered]
         if not avail:
             console.print("没有可添加的考生")
@@ -563,8 +582,10 @@ class App:
                 status.update(f"拉取 {code} 的已有报考...")
                 existing += self.cie.syllabus_entry_refs(self.series.id, code)
         plan = make_plan(desired, existing, scope)
+        render_blocked(plan.blocked)
         if plan.empty():
-            console.print("[green]Direct 上的报考已经和 Excel 一致，不需要改动[/]")
+            console.print("没有其他需要改动的报考" if plan.blocked
+                          else "[green]Direct 上的报考已经和 Excel 一致，不需要改动[/]")
             return
         t = Table(title="将要执行", title_justify="left")
         for col in ("考纲", "名称", "新增", "改 option", "删除"):
@@ -621,8 +642,10 @@ class App:
                 status.update(f"复核 {code}...")
                 existing += self.cie.syllabus_entry_refs(self.series.id, code)
         left = make_plan(desired, existing, scope)
+        render_blocked(left.blocked)
         if left.empty():
-            console.print("[green]上传完成，Direct 上的报考已和 Excel 一致[/]")
+            console.print("上传完成，除上面等待提交的报考外，已和 Excel 一致" if left.blocked
+                          else "[green]上传完成，Direct 上的报考已和 Excel 一致[/]")
         else:
             console.print("[bold red]上传后仍有不一致：[/]")
             for (syl, opt), nos in left.adds.items():

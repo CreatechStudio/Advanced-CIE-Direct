@@ -176,6 +176,8 @@ class EntryRef:
     syllabus: str
     option: str
     entry_id: str  # candidateEntryId
+    status: str = ""  # "Complete" / "Amendment to submit"；只有考生页读取时填写
+    withdrawn: bool = False  # 已点 Remove、还没提交：不能 Add / Amend / Remove，只能 Undo Remove
 
 
 def form_values(form) -> dict[str, str]:
@@ -612,15 +614,20 @@ class CIEDirect:
         """考生详情页 Entries 表（实时，不经 CSV）。
 
         按 Remove 链接找报考：只有一个 option 的考纲没有 Amend 链接（2026-12 实测）。
+        已删除但还没提交的报考没有 Remove 链接，只有 Undo Remove 表单（2026-12 实测）。
         """
         resp = self.request("GET", f"/finalentries/s/{series_id}/candidates/{candidate_id}/")
         soup = BeautifulSoup(resp.text, "html.parser")
         refs = []
-        for a in soup.select('a[href*="candidateEntryDelete.htm"]'):
-            tds = a.find_parent("tr").find_all("td")
-            q = parse_qs(urlsplit(a["href"]).query)
+        for el in soup.select('a[href*="candidateEntryDelete.htm"], form[action*="candidateEntryUndoRemove.htm"]'):
+            tds = el.find_parent("tr").find_all("td")
+            withdrawn = el.name == "form"
+            if withdrawn:
+                entry_id = el.select_one('input[name="candidateEntryId"]')["value"]
+            else:
+                entry_id = parse_qs(urlsplit(el["href"]).query)["candidateEntryId"][0]
             refs.append(EntryRef(candidate_no, candidate_id, tds[1].get_text(strip=True),
-                                 tds[3].get_text(strip=True), q["candidateEntryId"][0]))
+                                 tds[3].get_text(strip=True), entry_id, tds[4].get_text(strip=True), withdrawn))
         return refs
 
     @relogin_on_expiry
@@ -628,6 +635,7 @@ class CIEDirect:
         """考纲页（Syllabuses > 9709）上的全部报考，逐页（每页 500）取。
 
         按 Remove 链接找报考：只有一个 option 的考纲没有 Transfer 链接（2026-12 实测）。
+        已删除但还没提交的报考没有 Remove 链接，只有 Undo Remove 按钮（2026-12 实测）。
         """
         refs: dict[str, EntryRef] = {}
         for page in range(100):
@@ -637,13 +645,24 @@ class CIEDirect:
             )
             soup = BeautifulSoup(resp.text, "html.parser")
             new = 0
-            for a in soup.select('a[href*="candidatesRemoveFromSyllabusConfirm.htm"]'):
-                q = {k: v[0] for k, v in parse_qs(urlsplit(a["href"]).query).items()}
-                if q["candidateEntryId"] in refs:
+            for el in soup.select(
+                'a[href*="candidatesRemoveFromSyllabusConfirm.htm"], input[name^="entryUndoRemove_"]'
+            ):
+                tr = el.find_parent("tr")
+                withdrawn = el.name == "input"
+                if withdrawn:
+                    entry_id = el["name"].removeprefix("entryUndoRemove_")
+                    href = tr.select_one('a[href*="/candidates/"]')["href"]
+                    candidate_id = href.split("/candidates/")[1].split("/")[0]
+                    option = tr.find_all("td")[3].get_text(strip=True)
+                else:
+                    q = {k: v[0] for k, v in parse_qs(urlsplit(el["href"]).query).items()}
+                    entry_id, candidate_id, option = q["candidateEntryId"], q["candidateId"], q["optionCode"]
+                if entry_id in refs:
                     continue
                 new += 1
-                no = a.find_parent("tr").select_one("span.colCentre").get_text(strip=True)
-                refs[q["candidateEntryId"]] = EntryRef(no, q["candidateId"], code, q["optionCode"], q["candidateEntryId"])
+                no = tr.select_one("span.colCentre").get_text(strip=True)
+                refs[entry_id] = EntryRef(no, candidate_id, code, option, entry_id, withdrawn=withdrawn)
             if new < PAGE_SIZE:
                 break
         return list(refs.values())
